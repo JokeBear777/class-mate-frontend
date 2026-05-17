@@ -1,0 +1,3 @@
+﻿export interface MonitoringAlert { alertId: number; sessionId: number; lectureId: number; alertType: string; severity: string; message: string; detectedValue: number; thresholdValue: number; resolved: boolean; createdAt: string; resolvedAt?: string | null; }
+export interface SessionMetric { sessionId: number; lectureId: number; questionCount: number; waitingQuestionCount: number; answeredQuestionCount: number; feedbackCount: number; confusedCount: number; fastPaceCount: number; needExampleCount: number; confusionScore: number; lastEventAt?: string | null; updatedAt?: string | null; }
+export interface SessionDashboard { sessionId: number; lectureId: number; metric: SessionMetric; alerts: MonitoringAlert[]; }

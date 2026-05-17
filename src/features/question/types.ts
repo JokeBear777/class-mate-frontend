@@ -1,0 +1,1 @@
+﻿export interface Question { questionId: number; sessionId: number; lectureId: number; anonymousKey: string; content: string; answer?: string | null; status: string; pinned: boolean; hidden: boolean; createdAt: string; answeredAt?: string | null; }
