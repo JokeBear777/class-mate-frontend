@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { chatApi } from './api';
+import { chatApi, sortChatMessages } from './api';
 import type { ChatMessage } from './types';
 import { Button } from '../../shared/components/Button';
 import { Textarea } from '../../shared/components/Textarea';
@@ -22,10 +22,10 @@ export function SessionChatPanel({ sessionId }: { sessionId: string }) {
 
   const query = useQuery({
     queryKey: ['chatMessages', sessionId],
-    queryFn: () => chatApi.list(sessionId),
+    queryFn: () => chatApi.list(sessionId, 50),
     enabled: Boolean(sessionId),
   });
-  const sortedMessages = useMemo(() => sortMessages(query.data ?? []), [query.data]);
+  const sortedMessages = useMemo(() => sortChatMessages(query.data ?? []), [query.data]);
 
   const mutation = useMutation({
     mutationFn: () => chatApi.send(sessionId, { content: content.trim() }),
@@ -125,7 +125,7 @@ export function SessionChatPanel({ sessionId }: { sessionId: string }) {
             <p className="text-sm text-slate-500">아직 채팅 메시지가 없습니다.</p>
           )}
           {sortedMessages.map((chat) => (
-            <article key={chat.chatMessageId} className="rounded-md border border-slate-200 bg-white p-3">
+            <article key={chat.messageId} className="rounded-md border border-slate-200 bg-white p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-sm font-semibold text-slate-900">{chat.senderName}</span>
                 <time className="text-xs text-slate-500">{formatDate(chat.createdAt)}</time>
@@ -167,14 +167,10 @@ export function SessionChatPanel({ sessionId }: { sessionId: string }) {
 }
 
 function appendMessage(messages: ChatMessage[], message: ChatMessage) {
-  if (messages.some((item) => item.chatMessageId === message.chatMessageId)) {
+  if (messages.some((item) => item.messageId === message.messageId || item.roomSeq === message.roomSeq)) {
     return messages;
   }
-  return sortMessages([...messages, message]);
-}
-
-function sortMessages(messages: ChatMessage[]) {
-  return [...messages].sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+  return sortChatMessages([...messages, message]);
 }
 
 function isNearBottom(container: HTMLDivElement) {

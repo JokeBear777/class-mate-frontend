@@ -3,9 +3,11 @@ export interface SendChatMessageRequest {
 }
 
 export interface ChatMessage {
-  chatMessageId: number;
+  messageId: number;
+  chatMessageId?: number;
   sessionId: number;
   lectureId: number;
+  roomSeq: number;
   senderName: string;
   content: string;
   createdAt: string;
