@@ -3,6 +3,7 @@ import { SessionChatPanel } from '../chat/SessionChatPanel';
 import { FeedbackButtons } from '../feedback/FeedbackButtons';
 import { QuestionForm } from '../question/QuestionForm';
 import { useSessionRealtime } from '../realtime/useSessionRealtime';
+import { SessionSharedNotePanel } from '../sharedNote/SessionSharedNotePanel';
 import { Badge } from '../../shared/components/Badge';
 import { Card } from '../../shared/components/Card';
 
@@ -37,6 +38,7 @@ export function StudentLiveSessionPage() {
           <h2 className="mb-3 font-bold">빠른 피드백</h2>
           <FeedbackButtons sessionId={sessionId} />
         </Card>
+        <SessionSharedNotePanel sessionId={sessionId} />
         <Link className="text-sm font-semibold text-blue-700" to={`/app/lectures/${lectureId}`}>
           강의로 돌아가기
         </Link>
