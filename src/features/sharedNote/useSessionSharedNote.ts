@@ -5,11 +5,22 @@ import { ApiError } from '../../shared/api/axiosInstance';
 import { tokenStorage } from '../../shared/auth/tokenStorage';
 import { createStompClient, type RealtimeStatus } from '../realtime/stompClient';
 import { sharedNoteApi, sortNoteBlocks } from './api';
-import type { LocalBlockState, RealtimeSessionNoteMessage, SessionNoteBlock, SessionSharedNote } from './types';
+import type { LocalBlockState, RealtimeSessionNoteMessage, SessionNoteBlock, SessionSharedNote, SharedNoteConflictState } from './types';
 
 const DRAFT_THROTTLE_MS = 150;
 const SAVE_DEBOUNCE_MS = 850;
 const EDITING_HEARTBEAT_MS = 5000;
+const EDITING_PRESENCE_TTL_MS = 16000;
+const KNOWN_SHARED_NOTE_EVENTS = new Set<RealtimeSessionNoteMessage['eventType']>([
+  'DOCUMENT_BLOCK_EDITING_STARTED',
+  'DOCUMENT_BLOCK_EDITING_HEARTBEAT',
+  'DOCUMENT_BLOCK_EDITING_STOPPED',
+  'DOCUMENT_BLOCK_DRAFT_CHANGED',
+  'DOCUMENT_BLOCK_CREATED',
+  'DOCUMENT_BLOCK_SAVED',
+  'DOCUMENT_BLOCK_DELETED',
+  'DOCUMENT_RESYNC_REQUIRED',
+]);
 
 interface PendingDraft {
   timer: ReturnType<typeof setTimeout> | null;
@@ -24,8 +35,11 @@ export function useSessionSharedNote(sessionId: string) {
   const draftThrottleRef = useRef<Map<number, PendingDraft>>(new Map());
   const saveTimersRef = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map());
   const heartbeatTimersRef = useRef<Map<number, ReturnType<typeof setInterval>>>(new Map());
+  const presenceExpiryTimersRef = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map());
   const localStatesRef = useRef<Record<number, LocalBlockState>>({});
+  const documentRevisionRef = useRef(0);
   const [localStates, setLocalStates] = useState<Record<number, LocalBlockState>>({});
+  const [overrideEditingBlockIds, setOverrideEditingBlockIds] = useState<Set<number>>(() => new Set());
   const [realtimeStatus, setRealtimeStatus] = useState<RealtimeStatus>('idle');
   const initialBlockCreationAttemptedRef = useRef(false);
   const [isCreatingInitialBlock, setIsCreatingInitialBlock] = useState(false);
@@ -41,12 +55,78 @@ export function useSessionSharedNote(sessionId: string) {
   const note = query.data;
   const blocks = useMemo(() => sortNoteBlocks(note?.blocks ?? []), [note?.blocks]);
 
+  useEffect(() => {
+    documentRevisionRef.current = Number(note?.documentRevision ?? 0);
+  }, [note?.documentRevision]);
+
   const setBlockState = useCallback((blockId: number, updater: (state: LocalBlockState) => LocalBlockState) => {
     setLocalStates((old) => ({
       ...old,
       [blockId]: updater(old[blockId] ?? createLocalBlockState()),
     }));
   }, []);
+
+  const clearPresenceExpiry = useCallback((blockId: number) => {
+    const timer = presenceExpiryTimersRef.current.get(blockId);
+    if (timer) {
+      clearTimeout(timer);
+      presenceExpiryTimersRef.current.delete(blockId);
+    }
+  }, []);
+
+  const schedulePresenceExpiry = useCallback(
+    (blockId: number, expiresAt: number) => {
+      clearPresenceExpiry(blockId);
+      const delay = Math.max(expiresAt - Date.now(), 0);
+      presenceExpiryTimersRef.current.set(
+        blockId,
+        setTimeout(() => {
+          presenceExpiryTimersRef.current.delete(blockId);
+          setBlockState(blockId, (state) => {
+            if (state.editingPresence?.expiresAt && state.editingPresence.expiresAt > Date.now()) {
+              return state;
+            }
+            return { ...state, editingBy: undefined, editingPresence: undefined };
+          });
+        }, delay),
+      );
+    },
+    [clearPresenceExpiry, setBlockState],
+  );
+
+  const clearBlockRuntimeState = useCallback(
+    (blockId: number) => {
+      const pendingDraft = draftThrottleRef.current.get(blockId);
+      if (pendingDraft?.timer) {
+        clearTimeout(pendingDraft.timer);
+      }
+      draftThrottleRef.current.delete(blockId);
+
+      const saveTimer = saveTimersRef.current.get(blockId);
+      if (saveTimer) {
+        clearTimeout(saveTimer);
+        saveTimersRef.current.delete(blockId);
+      }
+
+      const heartbeatTimer = heartbeatTimersRef.current.get(blockId);
+      if (heartbeatTimer) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimersRef.current.delete(blockId);
+      }
+
+      clearPresenceExpiry(blockId);
+      draftSeqRef.current.delete(blockId);
+      setOverrideEditingBlockIds((old) => {
+        if (!old.has(blockId)) {
+          return old;
+        }
+        const next = new Set(old);
+        next.delete(blockId);
+        return next;
+      });
+    },
+    [clearPresenceExpiry],
+  );
 
   const updateCachedBlock = useCallback(
     (block: SessionNoteBlock) => {
@@ -67,6 +147,7 @@ export function useSessionSharedNote(sessionId: string) {
 
   const removeCachedBlock = useCallback(
     (blockId: number) => {
+      clearBlockRuntimeState(blockId);
       queryClient.setQueryData<SessionSharedNote>(sharedNoteQueryKey(sessionId), (old) => {
         if (!old) {
           return old;
@@ -79,7 +160,7 @@ export function useSessionSharedNote(sessionId: string) {
         return next;
       });
     },
-    [queryClient, sessionId],
+    [clearBlockRuntimeState, queryClient, sessionId],
   );
 
   const updateBlockContent = useCallback(
@@ -112,7 +193,7 @@ export function useSessionSharedNote(sessionId: string) {
         void queryClient.invalidateQueries({ queryKey: sharedNoteQueryKey(sessionId) });
       }
     },
-    [queryClient, sessionId, setBlockState, updateCachedBlock],
+    [clearBlockRuntimeState, queryClient, sessionId, setBlockState, updateCachedBlock],
   );
 
   const publish = useCallback(
@@ -180,26 +261,67 @@ export function useSessionSharedNote(sessionId: string) {
           unsavedDraft: undefined,
           conflictServerContent: undefined,
           conflictServerVersion: undefined,
+          conflict: undefined,
+          isMergingConflict: false,
+          copyStatus: undefined,
           errorMessage: undefined,
         }));
       } catch (error) {
         const isConflict = error instanceof ApiError && error.status === 409;
         if (isConflict) {
+          const conflict = toSharedNoteConflictState(error, blockId, attemptedContent, current.version);
+          if (conflict) {
+            updateCachedBlock({
+              ...current,
+              content: conflict.currentContent,
+              version: conflict.currentVersion,
+              updatedByName: conflict.currentUpdatedByName ?? current.updatedByName,
+              updatedAt: conflict.currentUpdatedAt ?? current.updatedAt,
+            });
+            setBlockState(blockId, (state) => ({
+              ...state,
+              saveStatus: 'CONFLICT',
+              unsavedDraft: attemptedContent,
+              conflictServerContent: conflict.currentContent,
+              conflictServerVersion: conflict.currentVersion,
+              conflict,
+              isMergingConflict: false,
+              errorMessage: '다른 사용자가 먼저 저장했습니다.',
+            }));
+            return;
+          }
+
           try {
             const latest = await sharedNoteApi.getBlock(sessionId, blockId);
             updateCachedBlock(latest);
+            const fallbackConflict: SharedNoteConflictState = {
+              blockId,
+              myDraftContent: attemptedContent,
+              requestVersion: current.version,
+              currentVersion: latest.version,
+              currentContent: latest.content,
+              currentUpdatedByName: latest.updatedByName,
+              currentUpdatedAt: latest.updatedAt,
+            };
             setBlockState(blockId, (state) => ({
               ...state,
               saveStatus: 'CONFLICT',
               unsavedDraft: attemptedContent,
               conflictServerContent: latest.content,
               conflictServerVersion: latest.version,
+              conflict: fallbackConflict,
+              isMergingConflict: false,
               errorMessage: error.message,
             }));
             return;
           } catch (fallbackError) {
             console.warn('[SharedNote] conflict block refresh failed', fallbackError);
           }
+        }
+
+        if (error instanceof ApiError && error.status === 404) {
+          clearBlockRuntimeState(blockId);
+          void queryClient.invalidateQueries({ queryKey: sharedNoteQueryKey(sessionId) });
         }
 
         setBlockState(blockId, (state) => ({
@@ -235,6 +357,23 @@ export function useSessionSharedNote(sessionId: string) {
       if (!event?.eventType) {
         return;
       }
+      if (!KNOWN_SHARED_NOTE_EVENTS.has(event.eventType)) {
+        void queryClient.invalidateQueries({ queryKey: sharedNoteQueryKey(sessionId) });
+        return;
+      }
+
+      if (
+        typeof event.documentRevision === 'number' &&
+        documentRevisionRef.current > 0 &&
+        event.documentRevision > documentRevisionRef.current + 1
+      ) {
+        void queryClient.invalidateQueries({ queryKey: sharedNoteQueryKey(sessionId) });
+        return;
+      }
+      if (typeof event.documentRevision === 'number') {
+        documentRevisionRef.current = Math.max(documentRevisionRef.current, event.documentRevision);
+      }
+
       const blockId = typeof event.blockId === 'number' ? event.blockId : undefined;
 
       if (event.eventType === 'DOCUMENT_RESYNC_REQUIRED') {
@@ -263,14 +402,26 @@ export function useSessionSharedNote(sessionId: string) {
 
       if ((event.eventType === 'DOCUMENT_BLOCK_EDITING_STARTED' || event.eventType === 'DOCUMENT_BLOCK_EDITING_HEARTBEAT') && blockId) {
         if (event.clientId !== clientIdRef.current) {
-          setBlockState(blockId, (state) => ({ ...state, editingBy: event.editorName || '다른 사용자' }));
+          const editorName = event.editorName || '다른 사용자';
+          const expiresAt = Date.now() + EDITING_PRESENCE_TTL_MS;
+          setBlockState(blockId, (state) => ({
+            ...state,
+            editingBy: editorName,
+            editingPresence: {
+              editorName,
+              editorClientId: event.clientId,
+              expiresAt,
+            },
+          }));
+          schedulePresenceExpiry(blockId, expiresAt);
         }
         return;
       }
 
       if (event.eventType === 'DOCUMENT_BLOCK_EDITING_STOPPED' && blockId) {
         if (event.clientId !== clientIdRef.current) {
-          setBlockState(blockId, (state) => ({ ...state, editingBy: undefined }));
+          clearPresenceExpiry(blockId);
+          setBlockState(blockId, (state) => ({ ...state, editingBy: undefined, editingPresence: undefined }));
         }
         return;
       }
@@ -300,6 +451,43 @@ export function useSessionSharedNote(sessionId: string) {
         if (event.version <= current.version) {
           return;
         }
+        const localState = localStatesRef.current[blockId];
+        const hasPendingLocalDraft =
+          event.clientId !== clientIdRef.current &&
+          (localState?.saveStatus === 'DIRTY' || localState?.saveStatus === 'SAVING') &&
+          typeof (localState.unsavedDraft ?? current.content) === 'string';
+        if (hasPendingLocalDraft) {
+          const saveTimer = saveTimersRef.current.get(blockId);
+          if (saveTimer) {
+            clearTimeout(saveTimer);
+            saveTimersRef.current.delete(blockId);
+          }
+          const conflict: SharedNoteConflictState = {
+            blockId,
+            myDraftContent: localState?.unsavedDraft ?? current.content,
+            requestVersion: current.version,
+            currentVersion: event.version,
+            currentContent: event.content ?? current.content,
+            currentUpdatedAt: event.occurredAt,
+          };
+          updateCachedBlock({
+            ...current,
+            content: conflict.currentContent,
+            version: conflict.currentVersion,
+            updatedAt: conflict.currentUpdatedAt ?? current.updatedAt,
+          });
+          setBlockState(blockId, (state) => ({
+            ...state,
+            saveStatus: 'CONFLICT',
+            unsavedDraft: conflict.myDraftContent,
+            conflictServerContent: conflict.currentContent,
+            conflictServerVersion: conflict.currentVersion,
+            conflict,
+            isMergingConflict: false,
+            errorMessage: '다른 사용자가 먼저 저장했습니다.',
+          }));
+          return;
+        }
         if (event.version > current.version + 1) {
           void refetchBlock(blockId);
           return;
@@ -307,7 +495,17 @@ export function useSessionSharedNote(sessionId: string) {
         updateCachedBlock({ ...current, content: event.content ?? current.content, version: event.version, updatedAt: event.occurredAt ?? current.updatedAt });
       }
     },
-    [queryClient, refetchBlock, removeCachedBlock, sessionId, setBlockState, updateCachedBlock, updateBlockContent],
+    [
+      clearPresenceExpiry,
+      queryClient,
+      refetchBlock,
+      removeCachedBlock,
+      schedulePresenceExpiry,
+      sessionId,
+      setBlockState,
+      updateCachedBlock,
+      updateBlockContent,
+    ],
   );
 
   const createBlockMutation = useMutation({
@@ -333,6 +531,7 @@ export function useSessionSharedNote(sessionId: string) {
     setIsCreatingInitialBlock(false);
     setCreatedInitialBlockId(null);
     setCreateBlockErrorMessage(null);
+    setOverrideEditingBlockIds(new Set());
   }, [sessionId]);
 
   useEffect(() => {
@@ -398,6 +597,7 @@ export function useSessionSharedNote(sessionId: string) {
     const draftTimers = draftThrottleRef.current;
     const saveTimers = saveTimersRef.current;
     const heartbeatTimers = heartbeatTimersRef.current;
+    const presenceExpiryTimers = presenceExpiryTimersRef.current;
 
     setRealtimeStatus('connecting');
     createStompClient(
@@ -432,7 +632,7 @@ export function useSessionSharedNote(sessionId: string) {
     return () => {
       disposed = true;
       subscription?.unsubscribe();
-      clearAllTimers(draftTimers, saveTimers, heartbeatTimers);
+      clearAllTimers(draftTimers, saveTimers, heartbeatTimers, presenceExpiryTimers);
       void stompClientRef.current?.deactivate();
       stompClientRef.current = null;
     };
@@ -452,8 +652,9 @@ export function useSessionSharedNote(sessionId: string) {
       saveStatus: 'DIRTY',
       unsavedDraft: content,
       errorMessage: undefined,
-      conflictServerContent: undefined,
-      conflictServerVersion: undefined,
+      conflictServerContent: state.isMergingConflict ? state.conflictServerContent : undefined,
+      conflictServerVersion: state.isMergingConflict ? state.conflictServerVersion : undefined,
+      conflict: state.isMergingConflict ? state.conflict : undefined,
     }));
     publishDraft({
       eventType: 'DOCUMENT_BLOCK_DRAFT_CHANGED',
@@ -520,8 +721,9 @@ export function useSessionSharedNote(sessionId: string) {
     setBlockState(blockId, (current) => ({
       ...current,
       saveStatus: 'DIRTY',
-      conflictServerContent: undefined,
-      conflictServerVersion: undefined,
+      conflictServerContent: state.isMergingConflict ? state.conflictServerContent : undefined,
+      conflictServerVersion: state.isMergingConflict ? state.conflictServerVersion : undefined,
+      conflict: state.isMergingConflict ? state.conflict : undefined,
       errorMessage: undefined,
     }));
     scheduleSave(blockId);
@@ -529,18 +731,101 @@ export function useSessionSharedNote(sessionId: string) {
 
   function acceptServerVersion(blockId: number) {
     const state = localStates[blockId];
-    if (!state?.conflictServerContent) {
+    const conflict = state?.conflict;
+    if (!conflict) {
       return;
     }
-    updateBlockContent(blockId, state.conflictServerContent);
+    queryClient.setQueryData<SessionSharedNote>(sharedNoteQueryKey(sessionId), (old) => {
+      if (!old) {
+        return old;
+      }
+      return {
+        ...old,
+        blocks: old.blocks.map((block) =>
+          block.blockId === blockId
+            ? {
+                ...block,
+                content: conflict.currentContent,
+                version: conflict.currentVersion,
+                updatedByName: conflict.currentUpdatedByName ?? block.updatedByName,
+                updatedAt: conflict.currentUpdatedAt ?? block.updatedAt,
+              }
+            : block,
+        ),
+      };
+    });
     setBlockState(blockId, (current) => ({
       ...current,
       saveStatus: 'SAVED',
       unsavedDraft: undefined,
       conflictServerContent: undefined,
       conflictServerVersion: undefined,
+      conflict: undefined,
+      isMergingConflict: false,
+      copyStatus: undefined,
       errorMessage: undefined,
     }));
+  }
+
+  function startManualMerge(blockId: number) {
+    const conflict = localStates[blockId]?.conflict;
+    if (!conflict) {
+      return;
+    }
+    queryClient.setQueryData<SessionSharedNote>(sharedNoteQueryKey(sessionId), (old) => {
+      if (!old) {
+        return old;
+      }
+      return {
+        ...old,
+        blocks: old.blocks.map((block) =>
+          block.blockId === blockId
+            ? {
+                ...block,
+                content: conflict.currentContent,
+                version: conflict.currentVersion,
+                updatedByName: conflict.currentUpdatedByName ?? block.updatedByName,
+                updatedAt: conflict.currentUpdatedAt ?? block.updatedAt,
+              }
+            : block,
+        ),
+      };
+    });
+    setBlockState(blockId, (state) => ({
+      ...state,
+      saveStatus: 'CONFLICT',
+      unsavedDraft: conflict.myDraftContent,
+      conflictServerContent: conflict.currentContent,
+      conflictServerVersion: conflict.currentVersion,
+      conflict,
+      isMergingConflict: true,
+      errorMessage: '서버 최신 내용을 기준으로 직접 합치는 중입니다.',
+    }));
+  }
+
+  async function copyMyDraft(blockId: number) {
+    const conflict = localStates[blockId]?.conflict;
+    if (!conflict) {
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(conflict.myDraftContent);
+      setBlockState(blockId, (state) => ({ ...state, copyStatus: 'COPIED' }));
+    } catch (error) {
+      console.warn('[SharedNote] copy conflict draft failed', { blockId, error });
+      setBlockState(blockId, (state) => ({ ...state, copyStatus: 'FAILED' }));
+    }
+  }
+
+  function overrideEditingWarning(blockId: number) {
+    setOverrideEditingBlockIds((old) => {
+      if (old.has(blockId)) {
+        return old;
+      }
+      const next = new Set(old);
+      next.add(blockId);
+      return next;
+    });
   }
 
   return {
@@ -548,6 +833,7 @@ export function useSessionSharedNote(sessionId: string) {
     blocks,
     query,
     localStates,
+    overrideEditingBlockIds,
     realtimeStatus,
     createBlock: () => createBlockMutation.mutate(),
     isCreatingBlock: createBlockMutation.isPending,
@@ -561,6 +847,9 @@ export function useSessionSharedNote(sessionId: string) {
     stopEditing,
     retryUnsavedDraft,
     acceptServerVersion,
+    copyMyDraft,
+    startManualMerge,
+    overrideEditingWarning,
     refetchSnapshot: () => queryClient.invalidateQueries({ queryKey: sharedNoteQueryKey(sessionId) }),
   };
 }
@@ -596,6 +885,7 @@ function clearAllTimers(
   draftTimers: Map<number, PendingDraft>,
   saveTimers: Map<number, ReturnType<typeof setTimeout>>,
   heartbeatTimers: Map<number, ReturnType<typeof setInterval>>,
+  presenceExpiryTimers: Map<number, ReturnType<typeof setTimeout>>,
 ) {
   draftTimers.forEach((entry) => {
     if (entry.timer) {
@@ -604,9 +894,11 @@ function clearAllTimers(
   });
   saveTimers.forEach((timer) => clearTimeout(timer));
   heartbeatTimers.forEach((timer) => clearInterval(timer));
+  presenceExpiryTimers.forEach((timer) => clearTimeout(timer));
   draftTimers.clear();
   saveTimers.clear();
   heartbeatTimers.clear();
+  presenceExpiryTimers.clear();
 }
 
 function toRealtimeEvent(body: string): RealtimeSessionNoteMessage | null {
@@ -662,6 +954,34 @@ function toBlockFromEvent(event: RealtimeSessionNoteMessage): SessionNoteBlock |
     content: event.content ?? '',
     version: event.version ?? 0,
     updatedAt: event.occurredAt,
+  };
+}
+
+function toSharedNoteConflictState(
+  error: ApiError,
+  blockId: number,
+  myDraftContent: string,
+  fallbackRequestVersion: number,
+): SharedNoteConflictState | null {
+  const payload = unwrapRecord(error.payload, ['data', 'payload', 'error']);
+  if (!payload) {
+    return null;
+  }
+
+  const currentVersion = toOptionalNumber(payload.currentVersion);
+  const currentContent = typeof payload.currentContent === 'string' ? payload.currentContent : undefined;
+  if (typeof currentVersion !== 'number' || currentContent === undefined) {
+    return null;
+  }
+
+  return {
+    blockId: toOptionalNumber(payload.blockId) ?? blockId,
+    myDraftContent,
+    requestVersion: toOptionalNumber(payload.requestVersion) ?? fallbackRequestVersion,
+    currentVersion,
+    currentContent,
+    currentUpdatedByName: typeof payload.currentUpdatedByName === 'string' ? payload.currentUpdatedByName : undefined,
+    currentUpdatedAt: typeof payload.currentUpdatedAt === 'string' ? payload.currentUpdatedAt : undefined,
   };
 }
 

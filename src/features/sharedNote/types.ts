@@ -62,13 +62,33 @@ export interface RealtimeSessionNoteMessage {
 
 export type BlockSaveStatus = 'SAVED' | 'DIRTY' | 'SAVING' | 'CONFLICT' | 'ERROR';
 
+export interface EditingPresenceState {
+  editorName: string;
+  editorClientId?: string;
+  expiresAt?: number;
+}
+
+export interface SharedNoteConflictState {
+  blockId: number;
+  myDraftContent: string;
+  requestVersion: number;
+  currentVersion: number;
+  currentContent: string;
+  currentUpdatedByName?: string;
+  currentUpdatedAt?: string;
+}
+
 export interface LocalBlockState {
   lastDraftSeq: number;
   saveStatus: BlockSaveStatus;
   isLocallyEditing: boolean;
   editingBy?: string;
+  editingPresence?: EditingPresenceState;
   unsavedDraft?: string;
   conflictServerContent?: string;
   conflictServerVersion?: number;
+  conflict?: SharedNoteConflictState;
+  isMergingConflict?: boolean;
+  copyStatus?: 'COPIED' | 'FAILED';
   errorMessage?: string;
 }

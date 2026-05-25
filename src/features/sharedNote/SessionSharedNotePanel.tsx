@@ -8,6 +8,7 @@ export function SessionSharedNotePanel({ sessionId }: { sessionId: string }) {
     blocks,
     query,
     localStates,
+    overrideEditingBlockIds,
     realtimeStatus,
     createBlock,
     isCreatingBlock,
@@ -19,8 +20,10 @@ export function SessionSharedNotePanel({ sessionId }: { sessionId: string }) {
     changeBlockContent,
     startEditing,
     stopEditing,
-    retryUnsavedDraft,
     acceptServerVersion,
+    copyMyDraft,
+    startManualMerge,
+    overrideEditingWarning,
     refetchSnapshot,
   } = useSessionSharedNote(sessionId);
 
@@ -60,8 +63,11 @@ export function SessionSharedNotePanel({ sessionId }: { sessionId: string }) {
             onFocus={startEditing}
             onBlur={stopEditing}
             onDelete={deleteBlock}
-            onRetryDraft={retryUnsavedDraft}
             onAcceptServer={acceptServerVersion}
+            onCopyDraft={copyMyDraft}
+            onStartManualMerge={startManualMerge}
+            onOverrideEditing={overrideEditingWarning}
+            isEditingOverride={overrideEditingBlockIds.has(block.blockId)}
           />
         ))}
 
