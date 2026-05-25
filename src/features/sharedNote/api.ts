@@ -13,6 +13,11 @@ export interface UpdateSessionNoteBlockRequest {
   clientId?: string;
 }
 
+export interface SharedNoteEditingRequest {
+  clientId: string;
+  draftSeq: number;
+}
+
 export const sharedNoteApi = {
   async snapshot(sessionId: string | number) {
     const note = await unwrap<SessionSharedNote>(api.get(`/api/v1/sessions/${sessionId}/shared-note`));
@@ -35,6 +40,15 @@ export const sharedNoteApi = {
   },
   async histories(sessionId: string | number, blockId: string | number) {
     return unwrap<SessionNoteBlockHistory[]>(api.get(`/api/v1/sessions/${sessionId}/shared-note/blocks/${blockId}/histories`));
+  },
+  async startEditing(sessionId: string | number, blockId: string | number, body: SharedNoteEditingRequest) {
+    await unwrap<void>(api.post(`/api/v1/sessions/${sessionId}/shared-note/blocks/${blockId}/editing/start`, body));
+  },
+  async heartbeatEditing(sessionId: string | number, blockId: string | number, body: SharedNoteEditingRequest) {
+    await unwrap<void>(api.post(`/api/v1/sessions/${sessionId}/shared-note/blocks/${blockId}/editing/heartbeat`, body));
+  },
+  async stopEditing(sessionId: string | number, blockId: string | number, body: SharedNoteEditingRequest) {
+    await unwrap<void>(api.post(`/api/v1/sessions/${sessionId}/shared-note/blocks/${blockId}/editing/stop`, body));
   },
 };
 

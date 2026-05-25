@@ -1,8 +1,10 @@
+import { useEffect, useRef } from 'react';
 import type { LocalBlockState, SessionNoteBlock } from './types';
 
 interface Props {
   block: SessionNoteBlock;
   state?: LocalBlockState;
+  autoFocus?: boolean;
   onChange: (blockId: number, content: string) => void;
   onFocus: (blockId: number) => void;
   onBlur: (blockId: number) => void;
@@ -14,6 +16,7 @@ interface Props {
 export function SessionNoteBlockEditor({
   block,
   state,
+  autoFocus = false,
   onChange,
   onFocus,
   onBlur,
@@ -21,8 +24,15 @@ export function SessionNoteBlockEditor({
   onRetryDraft,
   onAcceptServer,
 }: Props) {
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const saveStatus = state?.saveStatus ?? 'SAVED';
   const placeholder = block.blockType === 'HEADING' ? '제목을 입력하세요.' : '공동 필기를 입력하세요.';
+
+  useEffect(() => {
+    if (autoFocus) {
+      textareaRef.current?.focus();
+    }
+  }, [autoFocus]);
 
   return (
     <article className="rounded-md border border-slate-200 bg-white p-3">
@@ -41,6 +51,7 @@ export function SessionNoteBlockEditor({
       </div>
 
       <textarea
+        ref={textareaRef}
         value={block.content}
         onChange={(event) => onChange(block.blockId, event.target.value)}
         onFocus={() => onFocus(block.blockId)}

@@ -27,6 +27,10 @@ export function useSessionSharedNote(sessionId: string) {
   const localStatesRef = useRef<Record<number, LocalBlockState>>({});
   const [localStates, setLocalStates] = useState<Record<number, LocalBlockState>>({});
   const [realtimeStatus, setRealtimeStatus] = useState<RealtimeStatus>('idle');
+  const initialBlockCreationAttemptedRef = useRef(false);
+  const [isCreatingInitialBlock, setIsCreatingInitialBlock] = useState(false);
+  const [createdInitialBlockId, setCreatedInitialBlockId] = useState<number | null>(null);
+  const [createBlockErrorMessage, setCreateBlockErrorMessage] = useState<string | null>(null);
 
   const query = useQuery({
     queryKey: sharedNoteQueryKey(sessionId),
@@ -306,9 +310,67 @@ export function useSessionSharedNote(sessionId: string) {
     [queryClient, refetchBlock, removeCachedBlock, sessionId, setBlockState, updateCachedBlock, updateBlockContent],
   );
 
+  const createBlockMutation = useMutation({
+    mutationFn: () => sharedNoteApi.createBlock(sessionId, { blockType: 'PARAGRAPH', content: '' }),
+    onMutate: () => {
+      setCreateBlockErrorMessage(null);
+    },
+    onSuccess: (block) => {
+      updateCachedBlock(block);
+    },
+    onError: (error) => {
+      console.warn('[SharedNote] paragraph block creation failed', { sessionId, error });
+      setCreateBlockErrorMessage('문단을 생성하지 못했습니다. 잠시 후 다시 시도해주세요.');
+    },
+  });
+
   useEffect(() => {
     localStatesRef.current = localStates;
   }, [localStates]);
+
+  useEffect(() => {
+    initialBlockCreationAttemptedRef.current = false;
+    setIsCreatingInitialBlock(false);
+    setCreatedInitialBlockId(null);
+    setCreateBlockErrorMessage(null);
+  }, [sessionId]);
+
+  useEffect(() => {
+    if (!sessionId || !query.isSuccess || blocks.length > 0 || initialBlockCreationAttemptedRef.current) {
+      return;
+    }
+
+    let disposed = false;
+    initialBlockCreationAttemptedRef.current = true;
+    setIsCreatingInitialBlock(true);
+    setCreateBlockErrorMessage(null);
+
+    sharedNoteApi
+      .createBlock(sessionId, { blockType: 'PARAGRAPH', content: '' })
+      .then((block) => {
+        if (disposed) {
+          return;
+        }
+        updateCachedBlock(block);
+        setCreatedInitialBlockId(block.blockId);
+      })
+      .catch((error) => {
+        if (disposed) {
+          return;
+        }
+        console.warn('[SharedNote] initial paragraph block creation failed', { sessionId, error });
+        setCreateBlockErrorMessage('문단을 생성하지 못했습니다. 잠시 후 다시 시도해주세요.');
+      })
+      .finally(() => {
+        if (!disposed) {
+          setIsCreatingInitialBlock(false);
+        }
+      });
+
+    return () => {
+      disposed = true;
+    };
+  }, [blocks.length, query.isSuccess, sessionId, updateCachedBlock]);
 
   useEffect(() => {
     setLocalStates((old) => {
@@ -333,6 +395,9 @@ export function useSessionSharedNote(sessionId: string) {
 
     let disposed = false;
     let subscription: StompSubscription | undefined;
+    const draftTimers = draftThrottleRef.current;
+    const saveTimers = saveTimersRef.current;
+    const heartbeatTimers = heartbeatTimersRef.current;
 
     setRealtimeStatus('connecting');
     createStompClient(
@@ -367,16 +432,11 @@ export function useSessionSharedNote(sessionId: string) {
     return () => {
       disposed = true;
       subscription?.unsubscribe();
-      clearAllTimers(draftThrottleRef.current, saveTimersRef.current, heartbeatTimersRef.current);
+      clearAllTimers(draftTimers, saveTimers, heartbeatTimers);
       void stompClientRef.current?.deactivate();
       stompClientRef.current = null;
     };
   }, [handleRealtimeEvent, queryClient, sessionId]);
-
-  const createBlockMutation = useMutation({
-    mutationFn: () => sharedNoteApi.createBlock(sessionId, { blockType: 'PARAGRAPH', content: '' }),
-    onSuccess: (block) => updateCachedBlock(block),
-  });
 
   const deleteBlockMutation = useMutation({
     mutationFn: (blockId: number) => sharedNoteApi.deleteBlock(sessionId, blockId).then(() => blockId),
@@ -409,30 +469,26 @@ export function useSessionSharedNote(sessionId: string) {
   function startEditing(blockId: number) {
     setBlockState(blockId, (state) => ({ ...state, isLocallyEditing: true }));
     const draftSeq = draftSeqRef.current.get(blockId) ?? 0;
-    publish(
-      {
-        eventType: 'DOCUMENT_BLOCK_EDITING_STARTED',
-        sessionId: Number(sessionId),
-        blockId,
-        draftSeq,
+    void sharedNoteApi
+      .startEditing(sessionId, blockId, {
         clientId: clientIdRef.current,
-      },
-      `/app/sessions/${sessionId}/shared-note/editing/start`,
-    );
+        draftSeq,
+      })
+      .catch((error) => {
+        console.warn('[SharedNote] editing start failed', { sessionId, blockId, error });
+      });
     if (!heartbeatTimersRef.current.has(blockId)) {
       heartbeatTimersRef.current.set(
         blockId,
         setInterval(() => {
-          publish(
-            {
-              eventType: 'DOCUMENT_BLOCK_EDITING_HEARTBEAT',
-              sessionId: Number(sessionId),
-              blockId,
-              draftSeq: draftSeqRef.current.get(blockId) ?? 0,
+          void sharedNoteApi
+            .heartbeatEditing(sessionId, blockId, {
               clientId: clientIdRef.current,
-            },
-            `/app/sessions/${sessionId}/shared-note/editing/heartbeat`,
-          );
+              draftSeq: draftSeqRef.current.get(blockId) ?? 0,
+            })
+            .catch((error) => {
+              console.warn('[SharedNote] editing heartbeat failed', { sessionId, blockId, error });
+            });
         }, EDITING_HEARTBEAT_MS),
       );
     }
@@ -445,16 +501,14 @@ export function useSessionSharedNote(sessionId: string) {
       clearInterval(timer);
       heartbeatTimersRef.current.delete(blockId);
     }
-    publish(
-      {
-        eventType: 'DOCUMENT_BLOCK_EDITING_STOPPED',
-        sessionId: Number(sessionId),
-        blockId,
-        draftSeq: draftSeqRef.current.get(blockId) ?? 0,
+    void sharedNoteApi
+      .stopEditing(sessionId, blockId, {
         clientId: clientIdRef.current,
-      },
-      `/app/sessions/${sessionId}/shared-note/editing/stop`,
-    );
+        draftSeq: draftSeqRef.current.get(blockId) ?? 0,
+      })
+      .catch((error) => {
+        console.warn('[SharedNote] editing stop failed', { sessionId, blockId, error });
+      });
   }
 
   function retryUnsavedDraft(blockId: number) {
@@ -497,6 +551,9 @@ export function useSessionSharedNote(sessionId: string) {
     realtimeStatus,
     createBlock: () => createBlockMutation.mutate(),
     isCreatingBlock: createBlockMutation.isPending,
+    isCreatingInitialBlock,
+    createdInitialBlockId,
+    createBlockErrorMessage,
     deleteBlock: (blockId: number) => deleteBlockMutation.mutate(blockId),
     isDeletingBlock: deleteBlockMutation.isPending,
     changeBlockContent,
