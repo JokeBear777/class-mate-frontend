@@ -36,7 +36,11 @@ export function SessionNoteBlockEditor({
   const presence = state?.editingPresence;
   const isEditedByOther = Boolean(presence);
   const isProtectedByPresence = isEditedByOther && !isEditingOverride;
-  const placeholder = block.blockType === 'HEADING' ? '제목을 입력하세요' : '공동 필기를 입력하세요';
+  const placeholder = block.blockType === 'HEADING' ? '제목을 입력하세요' : '내용을 입력하세요';
+
+  useEffect(() => {
+    resizeTextarea(textareaRef.current);
+  }, [block.content]);
 
   useEffect(() => {
     if (autoFocus && !isProtectedByPresence) {
@@ -49,43 +53,53 @@ export function SessionNoteBlockEditor({
     window.setTimeout(() => textareaRef.current?.focus(), 0);
   }
 
+  function handleDelete() {
+    if (window.confirm('이 문단을 삭제할까요?')) {
+      onDelete(block.blockId);
+    }
+  }
+
   return (
     <article
-      className={`rounded-md border bg-white p-3 transition ${
-        isEditedByOther ? 'border-amber-300 shadow-sm ring-1 ring-amber-100' : 'border-slate-200'
+      className={`group relative rounded-md border px-2 py-1.5 transition ${
+        isEditedByOther ? 'border-amber-200 bg-amber-50/70' : 'border-transparent bg-white hover:border-slate-200 hover:bg-slate-50'
       }`}
     >
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="rounded bg-slate-100 px-2 py-1 text-xs font-semibold text-slate-600">{block.blockType}</span>
-          {isEditedByOther && (
-            <span className="rounded bg-amber-100 px-2 py-1 text-xs font-semibold text-amber-800">
-              {presence?.editorName}님이 편집 중
-            </span>
-          )}
-          {isEditingOverride && isEditedByOther && <span className="text-xs font-semibold text-amber-700">수정 중복 허용됨</span>}
-        </div>
-        <div className="flex items-center gap-2 text-xs text-slate-500">
-          <span>{statusLabel(saveStatus)}</span>
-          <span>v{block.version}</span>
-          <button type="button" className="font-semibold text-red-600 hover:text-red-700" onClick={() => onDelete(block.blockId)}>
-            삭제
-          </button>
-        </div>
+      <div className="absolute right-2 top-2 z-10 flex items-center gap-2 opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100">
+        {saveStatus !== 'SAVED' && saveStatus !== 'CONFLICT' && (
+          <span className={`rounded-full bg-white px-2 py-1 text-xs shadow-sm ring-1 ring-slate-200 ${statusClassName(saveStatus)}`}>
+            {statusLabel(saveStatus)}
+          </span>
+        )}
+        <button
+          type="button"
+          title="문단 삭제"
+          aria-label="문단 삭제"
+          className="rounded-full bg-white px-2 py-1 text-xs font-semibold text-slate-500 shadow-sm ring-1 ring-slate-200 hover:text-red-600"
+          onClick={handleDelete}
+        >
+          삭제
+        </button>
       </div>
 
       {isProtectedByPresence && (
-        <div className="mb-3 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-          <p className="font-semibold">{presence?.editorName}님이 이 문단을 편집 중입니다.</p>
-          <p className="mt-1">동시에 수정하면 저장 충돌이 발생할 수 있습니다.</p>
+        <div className="mb-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          <p className="font-semibold">{presence?.editorName || '다른 사용자'}님이 이 문단을 편집 중입니다.</p>
+          <p className="mt-1 text-xs">동시에 수정하면 저장 충돌이 발생할 수 있습니다.</p>
           <button
             type="button"
-            className="mt-3 rounded-md bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700"
+            className="mt-2 rounded-md bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700"
             onClick={allowEditing}
           >
             그래도 수정하기
           </button>
         </div>
+      )}
+
+      {isEditingOverride && isEditedByOther && (
+        <p className="mb-2 rounded-md bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800">
+          다른 사용자가 편집 중인 문단을 함께 수정하고 있습니다.
+        </p>
       )}
 
       <textarea
@@ -95,6 +109,7 @@ export function SessionNoteBlockEditor({
         onChange={(event) => {
           if (!isProtectedByPresence) {
             onChange(block.blockId, event.target.value);
+            resizeTextarea(event.currentTarget);
           }
         }}
         onFocus={() => {
@@ -108,15 +123,14 @@ export function SessionNoteBlockEditor({
           }
         }}
         placeholder={placeholder}
-        className={`min-h-28 w-full resize-y rounded-md border px-3 py-2 text-sm leading-6 text-slate-900 outline-none transition ${
-          isProtectedByPresence
-            ? 'cursor-not-allowed border-amber-200 bg-amber-50 text-slate-600'
-            : 'border-slate-200 bg-slate-50 focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-100'
-        }`}
+        rows={1}
+        className={`block w-full resize-none overflow-hidden border-0 bg-transparent px-1 py-2 pr-24 text-sm leading-7 text-slate-900 outline-none placeholder:text-slate-400 ${
+          block.blockType === 'HEADING' ? 'text-xl font-bold leading-8' : ''
+        } ${isProtectedByPresence ? 'cursor-not-allowed text-slate-600' : ''}`}
       />
 
       {saveStatus === 'ERROR' && (
-        <p className="mt-2 rounded-md bg-red-50 p-2 text-sm text-red-700">{state?.errorMessage || '저장 실패. 다시 시도해주세요.'}</p>
+        <p className="mt-1 rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">{state?.errorMessage || '저장에 실패했습니다. 다시 시도해주세요.'}</p>
       )}
 
       {conflict && (
@@ -125,9 +139,9 @@ export function SessionNoteBlockEditor({
             <div>
               <p className="font-semibold">다른 사용자가 먼저 저장했습니다.</p>
               <p className="mt-1 text-xs text-amber-800">
-                요청 버전 v{conflict.requestVersion}, 서버 최신 v{conflict.currentVersion}
-                {conflict.currentUpdatedByName ? ` · ${conflict.currentUpdatedByName}` : ''}
-                {conflict.currentUpdatedAt ? ` · ${formatDateTime(conflict.currentUpdatedAt)}` : ''}
+                서버 최신 내용과 내가 작성하던 내용을 확인한 뒤 이어서 편집하세요.
+                {conflict.currentUpdatedByName ? ` ${conflict.currentUpdatedByName}님이 저장했습니다.` : ''}
+                {conflict.currentUpdatedAt ? ` ${formatDateTime(conflict.currentUpdatedAt)}` : ''}
               </p>
             </div>
             {state?.isMergingConflict && <span className="rounded bg-white px-2 py-1 text-xs font-semibold text-amber-700">직접 합치는 중</span>}
@@ -174,12 +188,25 @@ function ConflictPreview({ title, content }: { title: string; content: string })
   );
 }
 
+function resizeTextarea(textarea: HTMLTextAreaElement | null) {
+  if (!textarea) {
+    return;
+  }
+  textarea.style.height = '0px';
+  textarea.style.height = `${Math.max(textarea.scrollHeight, 44)}px`;
+}
+
 function statusLabel(status: LocalBlockState['saveStatus']) {
-  if (status === 'DIRTY') return '저장 대기';
+  if (status === 'DIRTY') return '저장 준비 중';
   if (status === 'SAVING') return '저장 중...';
-  if (status === 'CONFLICT') return '다른 사용자가 먼저 저장했습니다.';
-  if (status === 'ERROR') return '저장 실패. 다시 시도해주세요.';
-  return '저장됨';
+  if (status === 'ERROR') return '저장 실패';
+  return '';
+}
+
+function statusClassName(status: LocalBlockState['saveStatus']) {
+  if (status === 'ERROR') return 'text-red-700';
+  if (status === 'SAVING') return 'text-blue-700';
+  return 'text-slate-500';
 }
 
 function formatDateTime(value: string) {

@@ -45,6 +45,7 @@ export function useSessionSharedNote(sessionId: string) {
   const [isCreatingInitialBlock, setIsCreatingInitialBlock] = useState(false);
   const [createdInitialBlockId, setCreatedInitialBlockId] = useState<number | null>(null);
   const [createBlockErrorMessage, setCreateBlockErrorMessage] = useState<string | null>(null);
+  const [deleteBlockErrorMessage, setDeleteBlockErrorMessage] = useState<string | null>(null);
 
   const query = useQuery({
     queryKey: sharedNoteQueryKey(sessionId),
@@ -518,7 +519,7 @@ export function useSessionSharedNote(sessionId: string) {
     },
     onError: (error) => {
       console.warn('[SharedNote] paragraph block creation failed', { sessionId, error });
-      setCreateBlockErrorMessage('문단을 생성하지 못했습니다. 잠시 후 다시 시도해주세요.');
+      setCreateBlockErrorMessage('문단을 추가하지 못했습니다. 잠시 후 다시 시도해주세요.');
     },
   });
 
@@ -531,6 +532,7 @@ export function useSessionSharedNote(sessionId: string) {
     setIsCreatingInitialBlock(false);
     setCreatedInitialBlockId(null);
     setCreateBlockErrorMessage(null);
+    setDeleteBlockErrorMessage(null);
     setOverrideEditingBlockIds(new Set());
   }, [sessionId]);
 
@@ -558,7 +560,7 @@ export function useSessionSharedNote(sessionId: string) {
           return;
         }
         console.warn('[SharedNote] initial paragraph block creation failed', { sessionId, error });
-        setCreateBlockErrorMessage('문단을 생성하지 못했습니다. 잠시 후 다시 시도해주세요.');
+        setCreateBlockErrorMessage('문단을 추가하지 못했습니다. 잠시 후 다시 시도해주세요.');
       })
       .finally(() => {
         if (!disposed) {
@@ -640,7 +642,14 @@ export function useSessionSharedNote(sessionId: string) {
 
   const deleteBlockMutation = useMutation({
     mutationFn: (blockId: number) => sharedNoteApi.deleteBlock(sessionId, blockId).then(() => blockId),
+    onMutate: () => {
+      setDeleteBlockErrorMessage(null);
+    },
     onSuccess: (blockId) => removeCachedBlock(blockId),
+    onError: (error) => {
+      console.warn('[SharedNote] paragraph block deletion failed', { sessionId, error });
+      setDeleteBlockErrorMessage('문단을 삭제하지 못했습니다. 잠시 후 다시 시도해주세요.');
+    },
   });
 
   function changeBlockContent(blockId: number, content: string) {
@@ -840,6 +849,7 @@ export function useSessionSharedNote(sessionId: string) {
     isCreatingInitialBlock,
     createdInitialBlockId,
     createBlockErrorMessage,
+    deleteBlockErrorMessage,
     deleteBlock: (blockId: number) => deleteBlockMutation.mutate(blockId),
     isDeletingBlock: deleteBlockMutation.isPending,
     changeBlockContent,
