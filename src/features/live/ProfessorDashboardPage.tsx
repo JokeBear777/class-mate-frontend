@@ -6,6 +6,7 @@ import { MonitoringPanel } from '../monitoring/MonitoringPanel';
 import { NotificationPanel } from '../notification/NotificationPanel';
 import { QuestionList } from '../question/QuestionList';
 import { useSessionRealtime } from '../realtime/useSessionRealtime';
+import { SessionSharedNotePanel } from '../sharedNote/SessionSharedNotePanel';
 import { Badge } from '../../shared/components/Badge';
 import { Button } from '../../shared/components/Button';
 import { Card } from '../../shared/components/Card';
@@ -58,6 +59,7 @@ export function ProfessorDashboardPage() {
         <section className="min-w-0 space-y-4 lg:min-h-0 lg:overflow-y-auto lg:pr-1">
           <MonitoringPanel sessionId={sessionId} />
           <NotificationPanel sessionId={sessionId} />
+          <SessionSharedNotePanel sessionId={sessionId} />
         </section>
         <aside className="min-w-0 lg:min-h-0 lg:overflow-hidden">
           <SessionChatPanel sessionId={sessionId} />

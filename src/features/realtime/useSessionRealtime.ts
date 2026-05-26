@@ -365,6 +365,7 @@ function resyncRestSnapshots(queryClient: QueryClient, sessionId: string, state:
   queryClient.invalidateQueries({ queryKey: ['questions', sessionId] });
   queryClient.invalidateQueries({ queryKey: ['feedback-summary', sessionId] });
   queryClient.invalidateQueries({ queryKey: ['dashboard', sessionId] });
+  queryClient.invalidateQueries({ queryKey: ['sharedNote', sessionId] });
   void replaceChatSnapshot(queryClient, sessionId, state).catch((error) => {
     console.warn('[WS] chat snapshot resync failed', { sessionId, error });
   });
